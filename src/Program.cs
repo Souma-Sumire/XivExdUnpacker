@@ -86,31 +86,28 @@ class Program
         List<string> filters = parsedArgs.Sheets ?? [];
         List<string> selectedKeys;
 
+        var clients = config.GetClients();
         var requestedLanguages = parsedArgs.Languages!;
-        if (requestedLanguages.Contains("all", StringComparer.OrdinalIgnoreCase))
+        var invalidLanguages = requestedLanguages
+            .Where(c =>
+                !c.Equals("all", StringComparison.OrdinalIgnoreCase) && !clients.ContainsKey(c)
+            )
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (invalidLanguages.Count > 0)
         {
-            selectedKeys = [.. config.GetClients().Keys];
+            ConsoleLogger.TopError(
+                Localizer.TF(MsgKey.ErrorLanguagesNotFound, string.Join(", ", invalidLanguages))
+            );
+            ConsoleLogger.TopInfo(
+                Localizer.TF(MsgKey.AvailableLanguages, string.Join(", ", clients.Keys))
+            );
+            return 1;
         }
-        else
-        {
-            selectedKeys = [.. requestedLanguages.Where(c => config.GetClients().ContainsKey(c))];
-            if (selectedKeys.Count == 0)
-            {
-                ConsoleLogger.TopError(
-                    Localizer.TF(
-                        MsgKey.ErrorLanguagesNotFound,
-                        string.Join(", ", requestedLanguages)
-                    )
-                );
-                ConsoleLogger.TopInfo(
-                    Localizer.TF(
-                        MsgKey.AvailableLanguages,
-                        string.Join(", ", config.GetClients().Keys)
-                    )
-                );
-                return 1;
-            }
-        }
+
+        selectedKeys = requestedLanguages.Contains("all", StringComparer.OrdinalIgnoreCase)
+            ? [.. clients.Keys]
+            : [.. requestedLanguages.Distinct(StringComparer.OrdinalIgnoreCase)];
 
         try
         {
