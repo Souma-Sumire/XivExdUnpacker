@@ -4,6 +4,20 @@ public class AppConfig
 {
     private static readonly string[] InternationalKeys = ["en", "ja", "de", "fr"];
 
+    public static readonly IReadOnlyList<string> SupportedLanguages =
+    [
+        "en",
+        "ja",
+        "de",
+        "fr",
+        "chs",
+        "ko",
+        "tc",
+    ];
+
+    public static bool IsSupportedLanguage(string language) =>
+        SupportedLanguages.Contains(language, StringComparer.OrdinalIgnoreCase);
+
     public string? UiLanguage { get; set; }
     public string? OutputRoot { get; set; }
     public ClientConfig? Global { get; set; }

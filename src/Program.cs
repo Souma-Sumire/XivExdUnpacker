@@ -79,6 +79,30 @@ class Program
                 return 1;
             }
 
+            var unsupportedLanguages = parsedArgs.Languages
+                .Where(c =>
+                    !c.Equals("all", StringComparison.OrdinalIgnoreCase)
+                    && !AppConfig.IsSupportedLanguage(c)
+                )
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (unsupportedLanguages.Count > 0)
+            {
+                ConsoleLogger.TopError(
+                    Localizer.TF(
+                        MsgKey.ErrorUnsupportedLanguages,
+                        string.Join(", ", unsupportedLanguages)
+                    )
+                );
+                ConsoleLogger.TopInfo(
+                    Localizer.TF(
+                        MsgKey.SupportedLanguages,
+                        string.Join(", ", [.. AppConfig.SupportedLanguages, "all"])
+                    )
+                );
+                return 1;
+            }
+
             if (!TryLoadValidConfig(out config))
                 return 1;
         }

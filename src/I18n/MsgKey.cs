@@ -24,6 +24,8 @@ public enum MsgKey
     ErrorMissingOptionValue,
     ErrorUseHelp,
     ErrorNoClientsInConfig,
+    ErrorUnsupportedLanguages,
+    SupportedLanguages,
     ErrorLanguagesNotFound,
     AvailableLanguages,
     ConfigNotFound,
