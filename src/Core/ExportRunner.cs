@@ -515,11 +515,57 @@ public static class ExportRunner
             Directory.CreateDirectory(outputDir);
             bool isHdd = StorageHelper.IsRotationalDisk(outputDir);
 
+            var sheetNames =
+                fastPack != null
+                    ? [.. fastPack.SheetNames]
+                    : lumina!.Excel.SheetNames.ToList();
+            if (cmdFilters.Count > 0)
+            {
+                sheetNames =
+                [
+                    .. sheetNames.Where(s =>
+                        cmdFilters.Any(f => s.Equals(f, StringComparison.OrdinalIgnoreCase))
+                    ),
+                ];
+            }
+
+            if (sheetNames.Count == 0)
+            {
+                ConsoleLogger.TagWarn(clientKey, Localizer.T(MsgKey.NoSheetsMatched));
+                return new ClientExportResult
+                {
+                    ClientKey = clientKey,
+                    LanguageName = exportLanguage.ToString(),
+                    ClientVersion = detectedVersion ?? "-",
+                    ActualSchema = actualSchemaName,
+                    OutputDir = outputDir,
+                    ElapsedSeconds = stopwatch.Elapsed.TotalSeconds,
+                };
+            }
+
+            Dictionary<string, CsvFileStamp>? existingStamps;
             if (clear)
             {
                 try
                 {
-                    var clearResult = ClearDirectory(clientKey, outputDir, isHdd);
+                    var expectedPaths = new HashSet<string>(sheetNames.Count, StorageHelper.PathComparer);
+                    foreach (var sheetName in sheetNames)
+                    {
+                        expectedPaths.Add(
+                            Path.Combine(
+                                outputDir,
+                                sheetName.Replace('/', Path.DirectorySeparatorChar) + ".csv"
+                            )
+                        );
+                    }
+
+                    var clearResult = CleanObsoleteFiles(
+                        clientKey,
+                        outputDir,
+                        expectedPaths,
+                        isHdd,
+                        out existingStamps
+                    );
                     if (clearResult == ClearResult.Cancelled)
                     {
                         return new ClientExportResult
@@ -563,45 +609,18 @@ public static class ExportRunner
                     };
                 }
             }
-
-            var sheetNames =
-                fastPack != null
-                    ? [.. fastPack.SheetNames]
-                    : lumina!.Excel.SheetNames.ToList();
-            if (cmdFilters.Count > 0)
+            else
             {
-                sheetNames =
-                [
-                    .. sheetNames.Where(s =>
-                        cmdFilters.Any(f => s.Equals(f, StringComparison.OrdinalIgnoreCase))
-                    ),
-                ];
+                existingStamps = StorageHelper.EnumerateExistingCsvStamps(outputDir);
             }
 
-            if (sheetNames.Count == 0)
-            {
-                ConsoleLogger.TagWarn(clientKey, Localizer.T(MsgKey.NoSheetsMatched));
-                return new ClientExportResult
-                {
-                    ClientKey = clientKey,
-                    LanguageName = exportLanguage.ToString(),
-                    ClientVersion = detectedVersion ?? "-",
-                    ActualSchema = actualSchemaName,
-                    OutputDir = outputDir,
-                    ElapsedSeconds = stopwatch.Elapsed.TotalSeconds,
-                };
-            }
-
-            Dictionary<string, CsvFileStamp>? existingStamps = clear
-                ? null
-                : StorageHelper.EnumerateExistingCsvStamps(outputDir);
             if (existingStamps is { Count: 0 })
                 existingStamps = null;
 
             int optionsMask =
                 ((int)exportLanguage << 2) | (useHexcode ? 2 : 0) | (skipOffset ? 1 : 0);
             ExportManifest? manifest =
-                !clear && fastPack != null && existingStamps != null
+                fastPack != null && existingStamps != null
                     ? ExportManifest.TryLoad(
                         outputDir,
                         fastPack.PackStamp,
@@ -1012,14 +1031,12 @@ public static class ExportRunner
             );
         }
 
-        Parallel.For(
-            0,
-            sheetNames.Count,
+        Parallel.ForEach(
+            Partitioner.Create(sheetNames, EnumerablePartitionerOptions.NoBuffering),
             new ParallelOptions { MaxDegreeOfParallelism = maxSheetParallelism },
             () => new Utf8CsvBuffer(),
-            (idx, _, buf) =>
+            (sheetName, _, buf) =>
             {
-                string sheetName = sheetNames[idx];
                 try
                 {
                     var targetPath = Path.Combine(
@@ -1337,36 +1354,50 @@ public static class ExportRunner
         Failed,
     }
 
-    private static ClearResult ClearDirectory(string clientKey, string path, bool isHdd)
+    private static ClearResult CleanObsoleteFiles(
+        string clientKey,
+        string path,
+        HashSet<string> expectedPaths,
+        bool isHdd,
+        out Dictionary<string, CsvFileStamp> keptCsvStamps
+    )
     {
+        keptCsvStamps = new Dictionary<string, CsvFileStamp>(expectedPaths.Count, StorageHelper.PathComparer);
         if (!Directory.Exists(path))
             return ClearResult.Success;
 
-        var allFiles = new List<string>(8192);
+        var obsoleteFiles = new List<string>();
         var nonCsvFiles = new List<string>();
+        var subDirs = new List<string>();
         var enumOpts = new EnumerationOptions { RecurseSubdirectories = true };
-        var fsEnum = new FileSystemEnumerable<string>(
+        var fsEnum = new FileSystemEnumerable<(string fullPath, bool isDir, long size, long ticks)>(
             path,
-            (ref FileSystemEntry entry) => entry.ToFullPath(),
+            (ref FileSystemEntry entry) =>
+                (entry.ToFullPath(), entry.IsDirectory, entry.Length, entry.LastWriteTimeUtc.Ticks),
             enumOpts
-        )
-        {
-            ShouldIncludePredicate = (ref FileSystemEntry entry) => !entry.IsDirectory,
-        };
+        );
 
-        foreach (var file in fsEnum)
+        foreach (var (fullPath, isDir, size, ticks) in fsEnum)
         {
-            allFiles.Add(file);
-            if (!file.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-                nonCsvFiles.Add(file);
-        }
+            if (isDir)
+            {
+                subDirs.Add(fullPath);
+                continue;
+            }
 
-        var dir = new DirectoryInfo(path);
-        if (allFiles.Count == 0)
-        {
-            foreach (var subDir in dir.GetDirectories())
-                subDir.Delete(true);
-            return ClearResult.Success;
+            if (!fullPath.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                nonCsvFiles.Add(fullPath);
+                obsoleteFiles.Add(fullPath);
+            }
+            else if (expectedPaths.Contains(fullPath))
+            {
+                keptCsvStamps[fullPath] = new CsvFileStamp(size, ticks);
+            }
+            else
+            {
+                obsoleteFiles.Add(fullPath);
+            }
         }
 
         if (nonCsvFiles.Count > 0)
@@ -1407,36 +1438,41 @@ public static class ExportRunner
         }
 
         var lockedFiles = new ConcurrentBag<string>();
-        int deleteParallelism = isHdd ? 4 : Math.Max(1, Environment.ProcessorCount);
+        if (obsoleteFiles.Count > 0)
+        {
+            int deleteParallelism = isHdd ? 2 : Math.Max(1, Environment.ProcessorCount);
+            Parallel.ForEach(
+                obsoleteFiles,
+                new ParallelOptions { MaxDegreeOfParallelism = deleteParallelism },
+                file =>
+                {
+                    try
+                    {
+                        File.Delete(file);
+                    }
+                    catch (Exception ex)
+                    {
+                        lockedFiles.Add($"{Path.GetRelativePath(path, file)} ({ex.Message})");
+                    }
+                }
+            );
+        }
 
-        Parallel.ForEach(
-            allFiles,
-            new ParallelOptions { MaxDegreeOfParallelism = deleteParallelism },
-            file =>
+        // 自底向上清理已变空的冗余子目录，保留仍包含目标 CSV 的目录
+        if (subDirs.Count > 0)
+        {
+            subDirs.Sort((a, b) => b.Length.CompareTo(a.Length));
+            foreach (var subDir in subDirs)
             {
                 try
                 {
-                    File.Delete(file);
+                    if (!Directory.EnumerateFileSystemEntries(subDir).Any())
+                        Directory.Delete(subDir, recursive: false);
                 }
-                catch (Exception ex)
+                catch
                 {
-                    lockedFiles.Add($"{Path.GetRelativePath(path, file)} ({ex.Message})");
+                    // 忽略非空或暂不可删除的目录
                 }
-            }
-        );
-
-        foreach (var subDir in dir.GetDirectories())
-        {
-            try
-            {
-                subDir.Delete(true);
-            }
-            catch (Exception ex)
-            {
-                ConsoleLogger.TagWarn(
-                    clientKey,
-                    Localizer.TF(MsgKey.ClearSubdirFailed, subDir.Name, ex.Message)
-                );
             }
         }
 
