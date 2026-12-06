@@ -149,7 +149,6 @@ class Program
             filters,
             maxSheetParallelism,
             parsedArgs.HexCode,
-            parsedArgs.Clear,
             parsedArgs.SkipOffset
         );
 

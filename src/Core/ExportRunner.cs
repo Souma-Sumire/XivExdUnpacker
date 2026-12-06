@@ -80,7 +80,6 @@ public static class ExportRunner
         List<string> cmdFilters,
         int maxSheetParallelism,
         bool useHexcode,
-        bool clear,
         bool skipOffset
     )
     {
@@ -237,7 +236,6 @@ public static class ExportRunner
                     cmdFilters,
                     maxSheetParallelism,
                     useHexcode,
-                    clear,
                     skipOffset,
                     ref savedGlobalDetectedPath
                 );
@@ -264,7 +262,6 @@ public static class ExportRunner
         > schemaCache,
         Dictionary<string, GameData> gameDataPool,
         bool useHexcode,
-        bool clear,
         bool skipOffset
     )
     {
@@ -339,7 +336,6 @@ public static class ExportRunner
                 cmdFilters,
                 maxSheetParallelism,
                 useHexcode,
-                clear,
                 skipOffset,
                 ref savedFlag
             );
@@ -498,7 +494,6 @@ public static class ExportRunner
         List<string> cmdFilters,
         int maxSheetParallelism,
         bool useHexcode,
-        bool clear,
         bool skipOffset,
         ref bool savedGlobalDetectedPath
     )
@@ -544,59 +539,41 @@ public static class ExportRunner
             }
 
             Dictionary<string, CsvFileStamp>? existingStamps;
-            if (clear)
+            try
             {
-                try
+                var expectedPaths = new HashSet<string>(sheetNames.Count, StorageHelper.PathComparer);
+                foreach (var sheetName in sheetNames)
                 {
-                    var expectedPaths = new HashSet<string>(sheetNames.Count, StorageHelper.PathComparer);
-                    foreach (var sheetName in sheetNames)
-                    {
-                        expectedPaths.Add(
-                            Path.Combine(
-                                outputDir,
-                                sheetName.Replace('/', Path.DirectorySeparatorChar) + ".csv"
-                            )
-                        );
-                    }
-
-                    var clearResult = CleanObsoleteFiles(
-                        clientKey,
-                        outputDir,
-                        expectedPaths,
-                        isHdd,
-                        out existingStamps
+                    expectedPaths.Add(
+                        Path.Combine(
+                            outputDir,
+                            sheetName.Replace('/', Path.DirectorySeparatorChar) + ".csv"
+                        )
                     );
-                    if (clearResult == ClearResult.Cancelled)
-                    {
-                        return new ClientExportResult
-                        {
-                            ClientKey = clientKey,
-                            LanguageName = exportLanguage.ToString(),
-                            ClientVersion = detectedVersion ?? "-",
-                            ActualSchema = actualSchemaName,
-                            OutputDir = outputDir,
-                            Status = ExportStatus.Skipped,
-                            StatusReason = Localizer.T(MsgKey.ClearCancelled),
-                        };
-                    }
-                    if (clearResult == ClearResult.Failed)
-                    {
-                        return new ClientExportResult
-                        {
-                            ClientKey = clientKey,
-                            LanguageName = exportLanguage.ToString(),
-                            ClientVersion = detectedVersion ?? "-",
-                            ActualSchema = actualSchemaName,
-                            OutputDir = outputDir,
-                            Status = ExportStatus.Failed,
-                            StatusReason = Localizer.TF(MsgKey.ClearFailed, outputDir),
-                        };
-                    }
                 }
-                catch (Exception ex)
+
+                var clearResult = CleanObsoleteFiles(
+                    clientKey,
+                    outputDir,
+                    expectedPaths,
+                    isHdd,
+                    out existingStamps
+                );
+                if (clearResult == ClearResult.Cancelled)
                 {
-                    var err = Localizer.TF(MsgKey.PrepareOutputException, ex.Message);
-                    ConsoleLogger.TagError(clientKey, err);
+                    return new ClientExportResult
+                    {
+                        ClientKey = clientKey,
+                        LanguageName = exportLanguage.ToString(),
+                        ClientVersion = detectedVersion ?? "-",
+                        ActualSchema = actualSchemaName,
+                        OutputDir = outputDir,
+                        Status = ExportStatus.Skipped,
+                        StatusReason = Localizer.T(MsgKey.ClearCancelled),
+                    };
+                }
+                if (clearResult == ClearResult.Failed)
+                {
                     return new ClientExportResult
                     {
                         ClientKey = clientKey,
@@ -605,13 +582,24 @@ public static class ExportRunner
                         ActualSchema = actualSchemaName,
                         OutputDir = outputDir,
                         Status = ExportStatus.Failed,
-                        StatusReason = err,
+                        StatusReason = Localizer.TF(MsgKey.ClearFailed, outputDir),
                     };
                 }
             }
-            else
+            catch (Exception ex)
             {
-                existingStamps = StorageHelper.EnumerateExistingCsvStamps(outputDir);
+                var err = Localizer.TF(MsgKey.PrepareOutputException, ex.Message);
+                ConsoleLogger.TagError(clientKey, err);
+                return new ClientExportResult
+                {
+                    ClientKey = clientKey,
+                    LanguageName = exportLanguage.ToString(),
+                    ClientVersion = detectedVersion ?? "-",
+                    ActualSchema = actualSchemaName,
+                    OutputDir = outputDir,
+                    Status = ExportStatus.Failed,
+                    StatusReason = err,
+                };
             }
 
             if (existingStamps is { Count: 0 })

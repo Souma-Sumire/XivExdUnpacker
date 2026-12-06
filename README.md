@@ -13,8 +13,8 @@ A Final Fantasy XIV EXD data unpacking tool powered by [Lumina](https://github.c
 ```bash
 # Export all English sheets
 XivExdUnpacker --language en
-# Export all languages' Action and Item sheets in <hex:...> format, clearing output first
-XivExdUnpacker --language all --sheets Action Item --hexcode --clear
+# Export all languages' Action and Item sheets in <hex:...> format
+XivExdUnpacker --language all --sheets Action Item --hexcode
 ```
 
 ## CLI Options
@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode --clear
 | `--language` | `-l` | Target languages (`en`, `ja`, `de`, `fr`, `chs`, `ko`, `tc`, `all`) | Required |
 | `--sheets` | `-s` | Specific sheet names to export | All |
 | `--hexcode` | `-x` | Preserve control tags as `<hex:...>` ([format reference](./docs/STRING_FORMAT.md)) | `false` |
-| `--clear` | `-c` | Clear output directory before exporting | `false` |
 | `--skip-offset` | `-o` | Omit the `offset` row in CSV output | `false` |
 | `--help` | `-h` | Show help message | - |
 

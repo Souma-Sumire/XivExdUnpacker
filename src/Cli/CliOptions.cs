@@ -7,7 +7,6 @@ public record CommandLineArgs
     public List<string>? Languages { get; init; }
     public List<string>? Sheets { get; init; }
     public bool HexCode { get; init; }
-    public bool Clear { get; init; }
     public bool SkipOffset { get; init; }
     public bool ShowHelp { get; init; }
     public string? ErrorMessage { get; init; }
@@ -20,7 +19,6 @@ public static class CliOptions
         var languages = new List<string>();
         var sheets = new List<string>();
         bool hexCode = false;
-        bool clear = false;
         bool skipOffset = false;
 
         for (int i = 0; i < args.Length; i++)
@@ -61,11 +59,6 @@ public static class CliOptions
                     hexCode = true;
                     break;
 
-                case "--clear":
-                case "-c":
-                    clear = true;
-                    break;
-
                 case "--skip-offset":
                 case "-o":
                     skipOffset = true;
@@ -84,7 +77,6 @@ public static class CliOptions
             Languages = languages.Count > 0 ? languages : null,
             Sheets = sheets.Count > 0 ? sheets : null,
             HexCode = hexCode,
-            Clear = clear,
             SkipOffset = skipOffset,
             ShowHelp = false,
         };
@@ -114,7 +106,6 @@ public static class CliOptions
         Console.WriteLine(Localizer.T(MsgKey.HelpOptionsHeader));
         Console.WriteLine(Localizer.T(MsgKey.HelpOptionSheets));
         Console.WriteLine(Localizer.T(MsgKey.HelpOptionHexcode));
-        Console.WriteLine(Localizer.T(MsgKey.HelpOptionClear));
         Console.WriteLine(Localizer.T(MsgKey.HelpOptionSkipOffset));
         Console.WriteLine(Localizer.T(MsgKey.HelpOptionHelp));
         Console.WriteLine();
@@ -129,9 +120,9 @@ public static class CliOptions
         Console.WriteLine("  XivExdUnpacker --language en ja --sheets Action Item");
         Console.WriteLine();
         Console.WriteLine(Localizer.T(MsgKey.HelpExampleAll));
-        Console.WriteLine("  XivExdUnpacker --language all --clear --skip-offset");
+        Console.WriteLine("  XivExdUnpacker --language all --skip-offset");
         Console.WriteLine();
         Console.WriteLine(Localizer.T(MsgKey.HelpExampleShort));
-        Console.WriteLine("  XivExdUnpacker -l chs -s Addon Quest -x -c -o");
+        Console.WriteLine("  XivExdUnpacker -l chs -s Addon Quest -x -o");
     }
 }

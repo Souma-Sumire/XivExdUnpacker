@@ -13,8 +13,8 @@
 ```bash
 # 日本語の全シートを出力
 XivExdUnpacker --language ja
-# 全言語の Action と Item シートを <hex:...> 形式で出力し、出力前にディレクトリを空にする
-XivExdUnpacker --language all --sheets Action Item --hexcode --clear
+# 全言語の Action と Item シートを <hex:...> 形式で出力
+XivExdUnpacker --language all --sheets Action Item --hexcode
 ```
 
 ## コマンドライン引数
@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode --clear
 | `--language` | `-l` | 出力言語（`en`, `ja`, `de`, `fr`, `chs`, `ko`, `tc`, `all`） | 必須 |
 | `--sheets` | `-s` | 出力するシート名 | すべて |
 | `--hexcode` | `-x` | 制御タグを `<hex:...>` として保持（[フォーマット仕様](./STRING_FORMAT.md)） | `false` |
-| `--clear` | `-c` | 出力前に出力ディレクトリを空にする | `false` |
 | `--skip-offset` | `-o` | CSV の `offset` 行を省略する | `false` |
 | `--help` | `-h` | ヘルプを表示 | - |
 

@@ -13,8 +13,8 @@
 ```bash
 # 한국어 전체 시트 내보내기
 XivExdUnpacker --language ko
-# 모든 언어의 Action 및 Item 시트를 <hex:...> 형식으로 내보내고, 출력 전 폴더 비우기
-XivExdUnpacker --language all --sheets Action Item --hexcode --clear
+# 모든 언어의 Action 및 Item 시트를 <hex:...> 형식으로 내보내기
+XivExdUnpacker --language all --sheets Action Item --hexcode
 ```
 
 ## CLI 옵션
@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode --clear
 | `--language` | `-l` | 내보낼 언어(`en`, `ja`, `de`, `fr`, `chs`, `ko`, `tc`, `all`) | 필수 |
 | `--sheets` | `-s` | 내보낼 시트 이름 | 전체 |
 | `--hexcode` | `-x` | 제어 태그를 `<hex:...>` 형태로 유지([형식 안내](./STRING_FORMAT.md)) | `false` |
-| `--clear` | `-c` | 내보내기 전 출력 디렉터리 비우기 | `false` |
 | `--skip-offset` | `-o` | CSV의 `offset` 행 생략 | `false` |
 | `--help` | `-h` | 도움말 표시 | - |
 

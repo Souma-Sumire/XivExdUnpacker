@@ -162,14 +162,12 @@ public static class InteractiveWizard
         var sheets = SplitTokens(sheetsLine);
 
         bool hexCode = PromptYesNo(Localizer.T(MsgKey.WizardPromptHexcode), defaultValue: false);
-        bool clear = PromptYesNo(Localizer.T(MsgKey.WizardPromptClear), defaultValue: false);
 
         return new CommandLineArgs
         {
             Languages = selectedLanguages,
             Sheets = sheets.Count > 0 ? sheets : null,
             HexCode = hexCode,
-            Clear = clear,
             SkipOffset = false,
         };
     }

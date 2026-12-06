@@ -13,8 +13,8 @@
 ```bash
 # 导出简体中文全部数据表
 XivExdUnpacker --language chs
-# 导出所有语言的 Action 与 Item 表，保留 <hex:...> 控制码并在导出前清空输出
-XivExdUnpacker --language all --sheets Action Item --hexcode --clear
+# 导出所有语言的 Action 与 Item 表，保留 <hex:...> 控制码
+XivExdUnpacker --language all --sheets Action Item --hexcode
 ```
 
 ## 命令行参数
@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode --clear
 | `--language` | `-l` | 目标语言（`en`、`ja`、`de`、`fr`、`chs`、`ko`、`tc`、`all`） | 必填 |
 | `--sheets` | `-s` | 指定导出的表名 | 全部 |
 | `--hexcode` | `-x` | 保留原始控制码为 `<hex:...>`（参见[标签格式说明](./STRING_FORMAT.md)） | `false` |
-| `--clear` | `-c` | 导出前清空输出目录 | `false` |
 | `--skip-offset` | `-o` | 跳过 CSV 中的 `offset` 行 | `false` |
 | `--help` | `-h` | 显示帮助信息 | - |
 

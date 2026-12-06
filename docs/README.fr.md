@@ -13,8 +13,8 @@ Un outil d'extraction des données EXD de Final Fantasy XIV basé sur [Lumina](h
 ```bash
 # Exporter toutes les tables en français
 XivExdUnpacker --language fr
-# Exporter pour toutes les langues les tables Action et Item au format <hex:...>, en vidant d'abord la sortie
-XivExdUnpacker --language all --sheets Action Item --hexcode --clear
+# Exporter pour toutes les langues les tables Action et Item au format <hex:...>
+XivExdUnpacker --language all --sheets Action Item --hexcode
 ```
 
 ## Options CLI
@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode --clear
 | `--language` | `-l` | Langues cibles (`en`, `ja`, `de`, `fr`, `chs`, `ko`, `tc`, `all`) | Requis |
 | `--sheets` | `-s` | Tables à exporter | Toutes |
 | `--hexcode` | `-x` | Conserver les balises de contrôle en `<hex:...>` ([format](./STRING_FORMAT.md)) | `false` |
-| `--clear` | `-c` | Vider le dossier de sortie avant l'export | `false` |
 | `--skip-offset` | `-o` | Ignorer la ligne `offset` dans les CSV | `false` |
 | `--help` | `-h` | Afficher l'aide | - |
 

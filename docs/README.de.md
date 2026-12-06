@@ -13,8 +13,8 @@ Ein auf [Lumina](https://github.com/NotAdam/Lumina) basierendes Tool zum Entpack
 ```bash
 # Alle deutschen Tabellen exportieren
 XivExdUnpacker --language de
-# Für alle Sprachen Action und Item im <hex:...>-Format exportieren und Ausgabe vorher leeren
-XivExdUnpacker --language all --sheets Action Item --hexcode --clear
+# Für alle Sprachen Action und Item im <hex:...>-Format exportieren
+XivExdUnpacker --language all --sheets Action Item --hexcode
 ```
 
 ## Befehlszeilenargumente
@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode --clear
 | `--language` | `-l` | Zielsprachen (`en`, `ja`, `de`, `fr`, `chs`, `ko`, `tc`, `all`) | Erforderlich |
 | `--sheets` | `-s` | Zu exportierende Tabellen | Alle |
 | `--hexcode` | `-x` | Steuer-Tags als `<hex:...>` beibehalten ([Format-Referenz](./STRING_FORMAT.md)) | `false` |
-| `--clear` | `-c` | Ausgabeverzeichnis vor dem Export leeren | `false` |
 | `--skip-offset` | `-o` | `offset`-Zeile in CSV überspringen | `false` |
 | `--help` | `-h` | Hilfe anzeigen | - |
 
