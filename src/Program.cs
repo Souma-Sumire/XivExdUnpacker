@@ -148,8 +148,7 @@ class Program
             config,
             filters,
             maxSheetParallelism,
-            parsedArgs.HexCode,
-            parsedArgs.SkipOffset
+            parsedArgs.HexCode
         );
 
         totalStopwatch.Stop();

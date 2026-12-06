@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode
 | `--language` | `-l` | Target languages (`en`, `ja`, `de`, `fr`, `chs`, `ko`, `tc`, `all`) | Required |
 | `--sheets` | `-s` | Specific sheet names to export | All |
 | `--hexcode` | `-x` | Preserve control tags as `<hex:...>` ([format reference](./docs/STRING_FORMAT.md)) | `false` |
-| `--skip-offset` | `-o` | Omit the `offset` row in CSV output | `false` |
 | `--help` | `-h` | Show help message | - |
 
 > Looking for unpacked CSVs directly? See [ffxiv-datamining-hexcode-mixed](https://github.com/Souma-Sumire/ffxiv-datamining-hexcode-mixed).

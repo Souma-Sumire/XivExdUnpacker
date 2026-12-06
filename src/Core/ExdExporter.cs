@@ -32,10 +32,9 @@ internal sealed class SheetLayout
     public required ExcelVariant Variant { get; init; }
 }
 
-public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
+public class ExdExporter(bool useHexcode = true)
 {
     private readonly bool _useHexcode = useHexcode;
-    private readonly bool _includeOffset = includeOffset;
 
     [ThreadStatic]
     private static Utf8CsvBuffer? t_singleBuffer;
@@ -237,16 +236,13 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
         }
         headerBuf.WriteNewLine();
 
-        if (_includeOffset)
+        headerBuf.Write("offset"u8);
+        for (int i = 0; i < colCount; i++)
         {
-            headerBuf.Write("offset"u8);
-            for (int i = 0; i < colCount; i++)
-            {
-                headerBuf.WriteByte((byte)',');
-                headerBuf.WriteUInt32(columns[i].Offset);
-            }
-            headerBuf.WriteNewLine();
+            headerBuf.WriteByte((byte)',');
+            headerBuf.WriteUInt32(columns[i].Offset);
         }
+        headerBuf.WriteNewLine();
 
         headerBuf.Write("Int32"u8);
         for (int i = 0; i < colCount; i++)

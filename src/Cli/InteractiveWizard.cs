@@ -168,7 +168,6 @@ public static class InteractiveWizard
             Languages = selectedLanguages,
             Sheets = sheets.Count > 0 ? sheets : null,
             HexCode = hexCode,
-            SkipOffset = false,
         };
     }
 

@@ -10,7 +10,6 @@ public enum MsgKey
     HelpOptionsHeader,
     HelpOptionSheets,
     HelpOptionHexcode,
-    HelpOptionSkipOffset,
     HelpOptionHelp,
     HelpExamplesHeader,
     HelpExampleCn,

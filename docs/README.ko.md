@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode
 | `--language` | `-l` | 내보낼 언어(`en`, `ja`, `de`, `fr`, `chs`, `ko`, `tc`, `all`) | 필수 |
 | `--sheets` | `-s` | 내보낼 시트 이름 | 전체 |
 | `--hexcode` | `-x` | 제어 태그를 `<hex:...>` 형태로 유지([형식 안내](./STRING_FORMAT.md)) | `false` |
-| `--skip-offset` | `-o` | CSV의 `offset` 행 생략 | `false` |
 | `--help` | `-h` | 도움말 표시 | - |
 
 > 추출된 데이터만 필요하신가요? [ffxiv-datamining-hexcode-mixed](https://github.com/Souma-Sumire/ffxiv-datamining-hexcode-mixed)를 참고하세요.

@@ -79,8 +79,7 @@ public static class ExportRunner
         AppConfig config,
         List<string> cmdFilters,
         int maxSheetParallelism,
-        bool useHexcode,
-        bool skipOffset
+        bool useHexcode
     )
     {
         var plans = new List<ClientPlan>(selectedKeys.Count);
@@ -236,7 +235,6 @@ public static class ExportRunner
                     cmdFilters,
                     maxSheetParallelism,
                     useHexcode,
-                    skipOffset,
                     ref savedGlobalDetectedPath
                 );
                 results.Add(result);
@@ -261,8 +259,7 @@ public static class ExportRunner
             (string dir, Dictionary<string, ExdSchema> schemas)
         > schemaCache,
         Dictionary<string, GameData> gameDataPool,
-        bool useHexcode,
-        bool skipOffset
+        bool useHexcode
     )
     {
         var plan = PrepareClientPlan(clientKey, config);
@@ -336,7 +333,6 @@ public static class ExportRunner
                 cmdFilters,
                 maxSheetParallelism,
                 useHexcode,
-                skipOffset,
                 ref savedFlag
             );
         }
@@ -494,7 +490,6 @@ public static class ExportRunner
         List<string> cmdFilters,
         int maxSheetParallelism,
         bool useHexcode,
-        bool skipOffset,
         ref bool savedGlobalDetectedPath
     )
     {
@@ -605,8 +600,7 @@ public static class ExportRunner
             if (existingStamps is { Count: 0 })
                 existingStamps = null;
 
-            int optionsMask =
-                ((int)exportLanguage << 2) | (useHexcode ? 2 : 0) | (skipOffset ? 1 : 0);
+            int optionsMask = ((int)exportLanguage << 1) | (useHexcode ? 1 : 0);
             ExportManifest? manifest =
                 fastPack != null && existingStamps != null
                     ? ExportManifest.TryLoad(
@@ -645,7 +639,7 @@ public static class ExportRunner
                 }
             }
 
-            var exporter = new ExdExporter(useHexcode, !skipOffset);
+            var exporter = new ExdExporter(useHexcode);
             var failedSheets = new ConcurrentBag<(string name, string error)>();
             var cellErrors = new ConcurrentBag<CellReadError>();
             int successCount = skippedUpToDate;

@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode
 | `--language` | `-l` | 出力言語（`en`, `ja`, `de`, `fr`, `chs`, `ko`, `tc`, `all`） | 必須 |
 | `--sheets` | `-s` | 出力するシート名 | すべて |
 | `--hexcode` | `-x` | 制御タグを `<hex:...>` として保持（[フォーマット仕様](./STRING_FORMAT.md)） | `false` |
-| `--skip-offset` | `-o` | CSV の `offset` 行を省略する | `false` |
 | `--help` | `-h` | ヘルプを表示 | - |
 
 > 展開済みデータのみ必要な場合は [ffxiv-datamining-hexcode-mixed](https://github.com/Souma-Sumire/ffxiv-datamining-hexcode-mixed) をご覧ください。

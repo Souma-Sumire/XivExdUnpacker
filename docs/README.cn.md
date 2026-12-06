@@ -24,7 +24,6 @@ XivExdUnpacker --language all --sheets Action Item --hexcode
 | `--language` | `-l` | 目标语言（`en`、`ja`、`de`、`fr`、`chs`、`ko`、`tc`、`all`） | 必填 |
 | `--sheets` | `-s` | 指定导出的表名 | 全部 |
 | `--hexcode` | `-x` | 保留原始控制码为 `<hex:...>`（参见[标签格式说明](./STRING_FORMAT.md)） | `false` |
-| `--skip-offset` | `-o` | 跳过 CSV 中的 `offset` 行 | `false` |
 | `--help` | `-h` | 显示帮助信息 | - |
 
 > 只需现成的解包 CSV 数据？可直接访问 [ffxiv-datamining-hexcode-mixed](https://github.com/Souma-Sumire/ffxiv-datamining-hexcode-mixed)。
