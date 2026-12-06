@@ -265,21 +265,38 @@ public class ConfigService
 
 public class SchemaService
 {
+    private const uint CacheMagic = 0x53434843; // "CHCS"
+    private const int CacheVersion = 1;
+
     private static readonly IDeserializer YamlDeserializer = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .IgnoreUnmatchedProperties()
         .Build();
 
-    public static Dictionary<string, ExdSchema> LoadSchemas(string schemaDir)
-    {
-        var schemas = new System.Collections.Concurrent.ConcurrentDictionary<string, ExdSchema>(
-            StringComparer.OrdinalIgnoreCase
-        );
+    public static Dictionary<string, ExdSchema> LoadSchemas(string schemaDir) =>
+        LoadSchemas(schemaDir, out _);
 
+    public static Dictionary<string, ExdSchema> LoadSchemas(
+        string schemaDir,
+        out long dirFingerprint
+    )
+    {
+        dirFingerprint = 0;
         if (!Directory.Exists(schemaDir))
             return new Dictionary<string, ExdSchema>(StringComparer.OrdinalIgnoreCase);
 
-        var files = Directory.GetFiles(schemaDir, "*.yml");
+        var (files, fp) = ScanSchemaFiles(schemaDir);
+        dirFingerprint = fp;
+        if (files.Count == 0)
+            return new Dictionary<string, ExdSchema>(StringComparer.OrdinalIgnoreCase);
+
+        var cachePath = GetCacheFilePath(schemaDir);
+        if (TryReadBinaryCache(cachePath, dirFingerprint, out var cachedSchemas))
+            return cachedSchemas;
+
+        var schemas = new System.Collections.Concurrent.ConcurrentDictionary<string, ExdSchema>(
+            StringComparer.OrdinalIgnoreCase
+        );
 
         Parallel.ForEach(
             files,
@@ -300,6 +317,164 @@ public class SchemaService
             }
         );
 
-        return new Dictionary<string, ExdSchema>(schemas, StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, ExdSchema>(schemas, StringComparer.OrdinalIgnoreCase);
+        TryWriteBinaryCache(cachePath, dirFingerprint, result);
+        return result;
+    }
+
+    private static (List<string> files, long fingerprint) ScanSchemaFiles(string schemaDir)
+    {
+        var entries = new List<(string path, long size, long ticks)>(1536);
+        var fsEnum = new System.IO.Enumeration.FileSystemEnumerable<(string path, long size, long ticks)>(
+            schemaDir,
+            (ref System.IO.Enumeration.FileSystemEntry entry) =>
+                (entry.ToFullPath(), entry.Length, entry.LastWriteTimeUtc.Ticks)
+        )
+        {
+            ShouldIncludePredicate = (ref System.IO.Enumeration.FileSystemEntry entry) =>
+                !entry.IsDirectory
+                && entry.FileName.EndsWith(".yml", StringComparison.OrdinalIgnoreCase),
+        };
+
+        foreach (var item in fsEnum)
+            entries.Add(item);
+
+        entries.Sort((a, b) => string.Compare(a.path, b.path, StringComparison.OrdinalIgnoreCase));
+
+        ulong hash = 14695981039346656037UL;
+        var files = new List<string>(entries.Count);
+        foreach (var (path, size, ticks) in entries)
+        {
+            files.Add(path);
+            hash = (hash ^ (ulong)path.Length) * 1099511628211UL;
+            hash = (hash ^ (ulong)size) * 1099511628211UL;
+            hash = (hash ^ (ulong)ticks) * 1099511628211UL;
+        }
+        hash = (hash ^ (ulong)entries.Count) * 1099511628211UL;
+        return (files, unchecked((long)hash));
+    }
+
+    private static string GetCacheFilePath(string schemaDir)
+    {
+        var trimmed = schemaDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return trimmed + ".cache.bin";
+    }
+
+    private static bool TryReadBinaryCache(
+        string cachePath,
+        long expectedFingerprint,
+        out Dictionary<string, ExdSchema> schemas
+    )
+    {
+        schemas = null!;
+        if (!File.Exists(cachePath))
+            return false;
+
+        try
+        {
+            var raw = File.ReadAllBytes(cachePath);
+            using var ms = new MemoryStream(raw, writable: false);
+            using var br = new BinaryReader(ms, System.Text.Encoding.UTF8);
+
+            if (br.ReadUInt32() != CacheMagic || br.ReadInt32() != CacheVersion)
+                return false;
+            if (br.ReadInt64() != expectedFingerprint)
+                return false;
+
+            int count = br.ReadInt32();
+            var dict = new Dictionary<string, ExdSchema>(count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < count; i++)
+            {
+                string name = br.ReadString();
+                var fields = ReadFields(br);
+                dict[name] = new ExdSchema { Name = name, Fields = fields };
+            }
+
+            schemas = dict;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static List<SchemaField>? ReadFields(BinaryReader br)
+    {
+        int count = br.ReadInt32();
+        if (count < 0)
+            return null;
+        var list = new List<SchemaField>(count);
+        for (int i = 0; i < count; i++)
+        {
+            byte flags = br.ReadByte();
+            string? name = (flags & 1) != 0 ? br.ReadString() : null;
+            string? type = (flags & 2) != 0 ? br.ReadString() : null;
+            int arrCount = (flags & 4) != 0 ? br.ReadInt32() : 0;
+            List<SchemaField>? sub = (flags & 8) != 0 ? ReadFields(br) : null;
+            list.Add(
+                new SchemaField
+                {
+                    Name = name,
+                    Type = type,
+                    Count = arrCount,
+                    Fields = sub,
+                }
+            );
+        }
+        return list;
+    }
+
+    private static void TryWriteBinaryCache(
+        string cachePath,
+        long fingerprint,
+        Dictionary<string, ExdSchema> schemas
+    )
+    {
+        try
+        {
+            var tmpPath = cachePath + ".tmp";
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+            using (var bw = new BinaryWriter(fs, System.Text.Encoding.UTF8))
+            {
+                bw.Write(CacheMagic);
+                bw.Write(CacheVersion);
+                bw.Write(fingerprint);
+                bw.Write(schemas.Count);
+                foreach (var kvp in schemas)
+                {
+                    bw.Write(kvp.Key);
+                    WriteFields(bw, kvp.Value.Fields);
+                }
+            }
+            File.Move(tmpPath, cachePath, overwrite: true);
+        }
+        catch
+        {
+            // Ignore cache write errors; does not affect correctness
+        }
+    }
+
+    private static void WriteFields(BinaryWriter bw, List<SchemaField>? fields)
+    {
+        if (fields == null)
+        {
+            bw.Write(-1);
+            return;
+        }
+        bw.Write(fields.Count);
+        foreach (var f in fields)
+        {
+            byte flags = 0;
+            if (f.Name != null) flags |= 1;
+            if (f.Type != null) flags |= 2;
+            if (f.Count != 0) flags |= 4;
+            if (f.Fields != null) flags |= 8;
+            bw.Write(flags);
+            if (f.Name != null) bw.Write(f.Name);
+            if (f.Type != null) bw.Write(f.Type);
+            if (f.Count != 0) bw.Write(f.Count);
+            if (f.Fields != null) WriteFields(bw, f.Fields);
+        }
     }
 }

@@ -63,27 +63,29 @@ internal static class StorageHelper
         }
     }
 
-    public static Dictionary<string, long> EnumerateExistingCsvSizes(string outputDir)
+    public static Dictionary<string, CsvFileStamp> EnumerateExistingCsvStamps(string outputDir)
     {
-        var sizes = new Dictionary<string, long>(8192, PathComparer);
+        var stamps = new Dictionary<string, CsvFileStamp>(8192, PathComparer);
         if (!Directory.Exists(outputDir))
-            return sizes;
+            return stamps;
 
         var enumOpts = new EnumerationOptions { RecurseSubdirectories = true };
-        var fsEnum = new FileSystemEnumerable<(string path, long size)>(
+        var fsEnum = new FileSystemEnumerable<(string path, long size, long ticks)>(
             outputDir,
-            (ref FileSystemEntry entry) => (entry.ToFullPath(), entry.Length),
+            (ref FileSystemEntry entry) =>
+                (entry.ToFullPath(), entry.Length, entry.LastWriteTimeUtc.Ticks),
             enumOpts
         )
         {
             ShouldIncludePredicate = (ref FileSystemEntry entry) =>
-                !entry.IsDirectory && entry.FileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase),
+                !entry.IsDirectory
+                && entry.FileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase),
         };
 
-        foreach (var (fullPath, size) in fsEnum)
-            sizes[fullPath] = size;
+        foreach (var (fullPath, size, ticks) in fsEnum)
+            stamps[fullPath] = new CsvFileStamp(size, ticks);
 
-        return sizes;
+        return stamps;
     }
 
     public static void PreCreateSubdirectories(string outputDir, IReadOnlyList<string> sheetNames)
@@ -104,11 +106,11 @@ internal static class StorageHelper
     public static void WriteIfChanged(
         string targetPath,
         ReadOnlySpan<byte> payload,
-        long? existingSize,
+        CsvFileStamp? existingStamp,
         byte[] readScratch
     )
     {
-        if (existingSize.HasValue && existingSize.Value == payload.Length)
+        if (existingStamp.HasValue && existingStamp.Value.Size == payload.Length)
         {
             try
             {
@@ -156,20 +158,21 @@ internal static class StorageHelper
 
     private static bool FileBytesEqual(string path, ReadOnlySpan<byte> expected, byte[] scratch)
     {
-        using var fs = new FileStream(
+        using var handle = File.OpenHandle(
             path,
             FileMode.Open,
             FileAccess.Read,
             FileShare.ReadWrite,
-            4096,
             FileOptions.SequentialScan
         );
+        if (RandomAccess.GetLength(handle) != expected.Length)
+            return false;
 
         int offset = 0;
         while (offset < expected.Length)
         {
             int toRead = Math.Min(scratch.Length, expected.Length - offset);
-            int read = fs.Read(scratch, 0, toRead);
+            int read = RandomAccess.Read(handle, scratch.AsSpan(0, toRead), offset);
             if (read == 0)
                 return false;
             if (!scratch.AsSpan(0, read).SequenceEqual(expected.Slice(offset, read)))
@@ -177,7 +180,7 @@ internal static class StorageHelper
             offset += read;
         }
 
-        return fs.ReadByte() == -1;
+        return true;
     }
 
     [StructLayout(LayoutKind.Sequential)]

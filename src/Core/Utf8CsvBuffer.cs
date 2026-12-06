@@ -14,6 +14,8 @@ public sealed class Utf8CsvBuffer
     private static readonly byte[] NewLineBytes = Encoding.UTF8.GetBytes(Environment.NewLine);
     private static readonly SearchValues<char> CsvEscapeChars = SearchValues.Create(",\"\n\r");
     private static ReadOnlySpan<byte> HexDigits => "0123456789ABCDEF"u8;
+    private static ReadOnlySpan<byte> DigitPairs =>
+        "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"u8;
 
     private byte[] _buf = new byte[InitialCapacity];
     private int _pos;
@@ -181,6 +183,111 @@ public sealed class Utf8CsvBuffer
     {
         Ensure(Encoding.UTF8.GetMaxByteCount(chars.Length));
         _pos += Encoding.UTF8.GetBytes(chars, _buf.AsSpan(_pos));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteUInt8(byte value)
+    {
+        Ensure(3);
+        int p = _pos;
+        var buf = _buf;
+        if (value < 10)
+        {
+            buf[p++] = (byte)('0' + value);
+        }
+        else if (value < 100)
+        {
+            var pairs = DigitPairs;
+            int idx = value * 2;
+            buf[p++] = pairs[idx];
+            buf[p++] = pairs[idx + 1];
+        }
+        else
+        {
+            int q = value / 100;
+            int r = (value - q * 100) * 2;
+            var pairs = DigitPairs;
+            buf[p++] = (byte)('0' + q);
+            buf[p++] = pairs[r];
+            buf[p++] = pairs[r + 1];
+        }
+        _pos = p;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteInt8(sbyte value)
+    {
+        if (value >= 0)
+        {
+            WriteUInt8((byte)value);
+            return;
+        }
+        Ensure(4);
+        _buf[_pos++] = (byte)'-';
+        WriteUInt8((byte)(-value));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteUInt32(uint value)
+    {
+        if (value < 10)
+        {
+            Ensure(1);
+            _buf[_pos++] = (byte)('0' + value);
+            return;
+        }
+        if (value < 100)
+        {
+            Ensure(2);
+            var pairs = DigitPairs;
+            int idx = (int)value * 2;
+            _buf[_pos++] = pairs[idx];
+            _buf[_pos++] = pairs[idx + 1];
+            return;
+        }
+        WriteUInt32Slow(value);
+    }
+
+    private void WriteUInt32Slow(uint value)
+    {
+        Ensure(10);
+        Span<byte> tmp = stackalloc byte[10];
+        int i = 10;
+        var pairs = DigitPairs;
+        while (value >= 100)
+        {
+            uint q = value / 100;
+            int r = (int)(value - q * 100) * 2;
+            tmp[--i] = pairs[r + 1];
+            tmp[--i] = pairs[r];
+            value = q;
+        }
+        if (value >= 10)
+        {
+            int r = (int)value * 2;
+            tmp[--i] = pairs[r + 1];
+            tmp[--i] = pairs[r];
+        }
+        else
+        {
+            tmp[--i] = (byte)('0' + value);
+        }
+        int len = 10 - i;
+        tmp.Slice(i, len).CopyTo(_buf.AsSpan(_pos));
+        _pos += len;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteInt32(int value)
+    {
+        if (value >= 0)
+        {
+            WriteUInt32((uint)value);
+            return;
+        }
+        Ensure(11);
+        _buf[_pos++] = (byte)'-';
+        WriteUInt32(unchecked((uint)(-value)));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

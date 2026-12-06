@@ -70,7 +70,7 @@ public static class ExportRunner
         string TargetPath,
         byte[] Data,
         int Length,
-        long? ExistingSize,
+        CsvFileStamp? ExistingStamp,
         bool ReturnToPool
     );
 
@@ -89,139 +89,168 @@ public static class ExportRunner
             plans.Add(PrepareClientPlan(key, config));
 
         var validPlans = plans.Where(p => p.EarlyFailure == null).ToList();
+        var fastPackPool = new ConcurrentDictionary<string, FastExdPack>(
+            StringComparer.OrdinalIgnoreCase
+        );
         var gameDataPool = new ConcurrentDictionary<string, GameData>(
             StringComparer.OrdinalIgnoreCase
         );
         var schemaCache = new ConcurrentDictionary<
             string,
-            (string dir, Dictionary<string, ExdSchema> schemas)
+            (string dir, long fingerprint, Dictionary<string, ExdSchema> schemas)
         >(StringComparer.OrdinalIgnoreCase);
 
-        if (validPlans.Count > 0)
+        try
         {
-            var schemaRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "schemas");
-            Directory.CreateDirectory(schemaRoot);
-
-            var uniqueGamePaths = validPlans
-                .GroupBy(p => p.GamePath!, StringComparer.OrdinalIgnoreCase)
-                .Select(g => (Path: g.Key, DefaultLang: g.First().ExportLanguage))
-                .ToList();
-
-            var uniqueSchemaVersions = validPlans
-                .Select(p => p.SchemaVersion)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            // 并发初始化所有 GameData 实例并同步拉取/解析 Schema，消除串行启动阻塞
-            var initGameDataTask = Task.Run(() =>
+            if (validPlans.Count > 0)
             {
-                Parallel.ForEach(
-                    uniqueGamePaths,
-                    item =>
-                    {
-                        var gd = new GameData(
-                            item.Path,
-                            new LuminaOptions
+                var schemaRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "schemas");
+                Directory.CreateDirectory(schemaRoot);
+
+                var uniqueGamePaths = validPlans
+                    .GroupBy(p => p.GamePath!, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => (Path: g.Key, DefaultLang: g.First().ExportLanguage))
+                    .ToList();
+
+                var uniqueSchemaVersions = validPlans
+                    .Select(p => p.SchemaVersion)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                // 并发直读 0a0000 索引并同步加载/缓存 Schema，绕过 Lumina 全包扫描
+                var initGameDataTask = Task.Run(() =>
+                {
+                    Parallel.ForEach(
+                        uniqueGamePaths,
+                        item =>
+                        {
+                            try
                             {
-                                DefaultExcelLanguage = item.DefaultLang,
-                                CacheFileResources = false,
+                                var pack = FastExdPack.Open(item.Path);
+                                fastPackPool.TryAdd(item.Path, pack);
                             }
-                        );
-                        gameDataPool.TryAdd(item.Path, gd);
-                    }
-                );
-            });
+                            catch
+                            {
+                                var gd = new GameData(
+                                    item.Path,
+                                    new LuminaOptions
+                                    {
+                                        DefaultExcelLanguage = item.DefaultLang,
+                                        CacheFileResources = false,
+                                    }
+                                );
+                                gameDataPool.TryAdd(item.Path, gd);
+                            }
+                        }
+                    );
+                });
 
-            var initSchemasTask = Task.Run(() =>
+                var initSchemasTask = Task.Run(() =>
+                {
+                    Parallel.ForEach(
+                        uniqueSchemaVersions,
+                        ver =>
+                        {
+                            if (schemaCache.ContainsKey(ver))
+                                return;
+
+                            var loaded = LoadOrFetchSchemas(
+                                ver,
+                                schemaRoot,
+                                out var finalDir,
+                                out var fingerprint
+                            );
+                            if (loaded.Count > 0)
+                                schemaCache.TryAdd(ver, (finalDir, fingerprint, loaded));
+                        }
+                    );
+                });
+
+                Task.WaitAll(initGameDataTask, initSchemasTask);
+            }
+
+            // 统计共享同一 (GameData 路径 + Schema 目录) 的客户端数量，以精准控制共享表字节的生命周期
+            var groupRemainingCount = new Dictionary<(string gamePath, string schemaDir), int>();
+            var groupCaches = new Dictionary<(string gamePath, string schemaDir), SharedGroupCache>();
+
+            foreach (var plan in validPlans)
             {
-                Parallel.ForEach(
-                    uniqueSchemaVersions,
-                    ver =>
-                    {
-                        if (schemaCache.ContainsKey(ver))
-                            return;
+                if (schemaCache.TryGetValue(plan.SchemaVersion, out var sc) && !string.IsNullOrEmpty(sc.dir))
+                {
+                    var groupKey = (plan.GamePath!.ToLowerInvariant(), sc.dir.ToLowerInvariant());
+                    groupRemainingCount[groupKey] = groupRemainingCount.GetValueOrDefault(groupKey) + 1;
+                    if (!groupCaches.ContainsKey(groupKey))
+                        groupCaches[groupKey] = new SharedGroupCache();
+                }
+            }
 
-                        var loaded = LoadOrFetchSchemas(ver, schemaRoot, out var finalDir);
-                        if (loaded.Count > 0)
-                            schemaCache.TryAdd(ver, (finalDir, loaded));
-                    }
-                );
-            });
+            var results = new List<ClientExportResult>(plans.Count);
+            bool savedGlobalDetectedPath = false;
 
-            Task.WaitAll(initGameDataTask, initSchemasTask);
-        }
-
-        // 统计共享同一 (GameData 路径 + Schema 目录) 的客户端数量，以精准控制共享表字节的生命周期
-        var groupRemainingCount = new Dictionary<(string gamePath, string schemaDir), int>();
-        var groupCaches = new Dictionary<(string gamePath, string schemaDir), SharedGroupCache>();
-
-        foreach (var plan in validPlans)
-        {
-            if (schemaCache.TryGetValue(plan.SchemaVersion, out var sc) && !string.IsNullOrEmpty(sc.dir))
+            foreach (var plan in plans)
             {
+                if (plan.EarlyFailure != null)
+                {
+                    results.Add(plan.EarlyFailure);
+                    continue;
+                }
+
+                if (
+                    !schemaCache.TryGetValue(plan.SchemaVersion, out var sc)
+                    || sc.schemas.Count == 0
+                    || string.IsNullOrEmpty(sc.dir)
+                )
+                {
+                    ConsoleLogger.TagError(plan.ClientKey, Localizer.T(MsgKey.SchemaNoneLoaded));
+                    results.Add(
+                        new ClientExportResult
+                        {
+                            ClientKey = plan.ClientKey,
+                            LanguageName = plan.ExportLanguage.ToString(),
+                            ClientVersion = plan.DetectedVersion ?? "-",
+                            ActualSchema = "-",
+                            OutputDir = plan.OutputDir,
+                            Status = ExportStatus.Failed,
+                            StatusReason = Localizer.T(MsgKey.SchemaNoneLoaded),
+                        }
+                    );
+                    continue;
+                }
+
                 var groupKey = (plan.GamePath!.ToLowerInvariant(), sc.dir.ToLowerInvariant());
-                groupRemainingCount[groupKey] = groupRemainingCount.GetValueOrDefault(groupKey) + 1;
-                if (!groupCaches.ContainsKey(groupKey))
-                    groupCaches[groupKey] = new SharedGroupCache();
-            }
-        }
+                int remainingAfterThis = --groupRemainingCount[groupKey];
+                var groupCache = groupCaches[groupKey];
 
-        var results = new List<ClientExportResult>(plans.Count);
-        bool savedGlobalDetectedPath = false;
+                fastPackPool.TryGetValue(plan.GamePath!, out var fastPack);
+                gameDataPool.TryGetValue(plan.GamePath!, out var lumina);
 
-        foreach (var plan in plans)
-        {
-            if (plan.EarlyFailure != null)
-            {
-                results.Add(plan.EarlyFailure);
-                continue;
-            }
-
-            if (
-                !schemaCache.TryGetValue(plan.SchemaVersion, out var sc)
-                || sc.schemas.Count == 0
-                || string.IsNullOrEmpty(sc.dir)
-            )
-            {
-                ConsoleLogger.TagError(plan.ClientKey, Localizer.T(MsgKey.SchemaNoneLoaded));
-                results.Add(
-                    new ClientExportResult
-                    {
-                        ClientKey = plan.ClientKey,
-                        LanguageName = plan.ExportLanguage.ToString(),
-                        ClientVersion = plan.DetectedVersion ?? "-",
-                        ActualSchema = "-",
-                        OutputDir = plan.OutputDir,
-                        Status = ExportStatus.Failed,
-                        StatusReason = Localizer.T(MsgKey.SchemaNoneLoaded),
-                    }
+                var result = ExecuteClientExport(
+                    plan,
+                    config,
+                    fastPack,
+                    lumina,
+                    sc.schemas,
+                    sc.fingerprint,
+                    GetDirName(sc.dir, plan.SchemaVersion),
+                    groupCache,
+                    remainingAfterThis,
+                    cmdFilters,
+                    maxSheetParallelism,
+                    useHexcode,
+                    clear,
+                    skipOffset,
+                    ref savedGlobalDetectedPath
                 );
-                continue;
+                results.Add(result);
             }
 
-            var groupKey = (plan.GamePath!.ToLowerInvariant(), sc.dir.ToLowerInvariant());
-            int remainingAfterThis = --groupRemainingCount[groupKey];
-            var groupCache = groupCaches[groupKey];
-
-            var result = ExecuteClientExport(
-                plan,
-                config,
-                gameDataPool[plan.GamePath!],
-                sc.schemas,
-                GetDirName(sc.dir, plan.SchemaVersion),
-                groupCache,
-                remainingAfterThis,
-                cmdFilters,
-                maxSheetParallelism,
-                useHexcode,
-                clear,
-                skipOffset,
-                ref savedGlobalDetectedPath
-            );
-            results.Add(result);
+            return results;
         }
-
-        return results;
+        finally
+        {
+            foreach (var pack in fastPackPool.Values)
+                pack.Dispose();
+        }
     }
 
     public static ClientExportResult RunDumpProcess(
@@ -262,6 +291,7 @@ public static class ExportRunner
             Directory.CreateDirectory(schemaRoot);
 
             string finalSchemaDir;
+            long schemaFingerprint = 0;
             Dictionary<string, ExdSchema> schemas;
             if (schemaCache.TryGetValue(plan.SchemaVersion, out var cached))
             {
@@ -270,7 +300,12 @@ public static class ExportRunner
             }
             else
             {
-                schemas = LoadOrFetchSchemas(plan.SchemaVersion, schemaRoot, out finalSchemaDir);
+                schemas = LoadOrFetchSchemas(
+                    plan.SchemaVersion,
+                    schemaRoot,
+                    out finalSchemaDir,
+                    out schemaFingerprint
+                );
                 if (schemas.Count > 0)
                     schemaCache.TryAdd(plan.SchemaVersion, (finalSchemaDir, schemas));
             }
@@ -294,8 +329,10 @@ public static class ExportRunner
             return ExecuteClientExport(
                 plan,
                 config,
+                null,
                 lumina,
                 schemas,
+                schemaFingerprint,
                 GetDirName(finalSchemaDir, plan.SchemaVersion),
                 new SharedGroupCache(),
                 0,
@@ -451,8 +488,10 @@ public static class ExportRunner
     private static ClientExportResult ExecuteClientExport(
         ClientPlan plan,
         AppConfig config,
-        GameData lumina,
+        FastExdPack? fastPack,
+        GameData? lumina,
         Dictionary<string, ExdSchema> schemas,
+        long schemaFingerprint,
         string actualSchemaName,
         SharedGroupCache groupCache,
         int remainingSharedConsumers,
@@ -525,7 +564,10 @@ public static class ExportRunner
                 }
             }
 
-            var sheetNames = lumina.Excel.SheetNames.ToList();
+            var sheetNames =
+                fastPack != null
+                    ? [.. fastPack.SheetNames]
+                    : lumina!.Excel.SheetNames.ToList();
             if (cmdFilters.Count > 0)
             {
                 sheetNames =
@@ -550,64 +592,124 @@ public static class ExportRunner
                 };
             }
 
-            Dictionary<string, long>? existingSizes = clear
+            Dictionary<string, CsvFileStamp>? existingStamps = clear
                 ? null
-                : StorageHelper.EnumerateExistingCsvSizes(outputDir);
-            if (existingSizes is { Count: 0 })
-                existingSizes = null;
+                : StorageHelper.EnumerateExistingCsvStamps(outputDir);
+            if (existingStamps is { Count: 0 })
+                existingStamps = null;
 
-            StorageHelper.PreCreateSubdirectories(outputDir, sheetNames);
+            int optionsMask =
+                ((int)exportLanguage << 2) | (useHexcode ? 2 : 0) | (skipOffset ? 1 : 0);
+            ExportManifest? manifest =
+                !clear && fastPack != null && existingStamps != null
+                    ? ExportManifest.TryLoad(
+                        outputDir,
+                        fastPack.PackStamp,
+                        schemaFingerprint,
+                        optionsMask
+                    )
+                    : null;
+
+            int totalSheets = sheetNames.Count;
+            int skippedUpToDate = 0;
+            List<string> workSheets = sheetNames;
+
+            if (manifest != null && existingStamps != null)
+            {
+                workSheets = new List<string>(totalSheets);
+                foreach (var sheetName in sheetNames)
+                {
+                    var targetPath = Path.Combine(
+                        outputDir,
+                        sheetName.Replace('/', Path.DirectorySeparatorChar) + ".csv"
+                    );
+                    if (
+                        manifest.Entries.TryGetValue(targetPath, out var cachedStamp)
+                        && existingStamps.TryGetValue(targetPath, out var diskStamp)
+                        && cachedStamp == diskStamp
+                    )
+                    {
+                        skippedUpToDate++;
+                    }
+                    else
+                    {
+                        workSheets.Add(sheetName);
+                    }
+                }
+            }
 
             var exporter = new ExdExporter(useHexcode, !skipOffset);
             var failedSheets = new ConcurrentBag<(string name, string error)>();
             var cellErrors = new ConcurrentBag<CellReadError>();
-            int successCount = 0;
-            int completedCount = 0;
-            int totalSheets = sheetNames.Count;
+            int successCount = skippedUpToDate;
+            int completedCount = skippedUpToDate;
 
-            if (isHdd)
+            if (workSheets.Count > 0)
             {
-                // 对机械硬盘按路径聚簇排序并用受控 I/O 线程消费，消除随机寻道风暴
-                sheetNames.Sort(StringComparer.OrdinalIgnoreCase);
-                RunHddPipeline(
-                    clientKey,
-                    lumina,
-                    outputDir,
-                    exportLanguage,
-                    schemas,
-                    exporter,
-                    groupCache,
-                    remainingSharedConsumers,
-                    sheetNames,
-                    existingSizes,
-                    maxSheetParallelism,
-                    failedSheets,
-                    cellErrors,
-                    ref successCount,
-                    ref completedCount,
-                    totalSheets
-                );
-            }
-            else
-            {
-                RunSsdParallel(
-                    clientKey,
-                    lumina,
-                    outputDir,
-                    exportLanguage,
-                    schemas,
-                    exporter,
-                    groupCache,
-                    remainingSharedConsumers,
-                    sheetNames,
-                    existingSizes,
-                    maxSheetParallelism,
-                    failedSheets,
-                    cellErrors,
-                    ref successCount,
-                    ref completedCount,
-                    totalSheets
-                );
+                StorageHelper.PreCreateSubdirectories(outputDir, workSheets);
+
+                if (isHdd)
+                {
+                    // 对机械硬盘按路径聚簇排序并用受控 I/O 线程消费，消除随机寻道风暴
+                    workSheets.Sort(StringComparer.OrdinalIgnoreCase);
+                    RunHddPipeline(
+                        clientKey,
+                        fastPack,
+                        lumina,
+                        outputDir,
+                        exportLanguage,
+                        schemas,
+                        exporter,
+                        groupCache,
+                        remainingSharedConsumers,
+                        workSheets,
+                        existingStamps,
+                        maxSheetParallelism,
+                        failedSheets,
+                        cellErrors,
+                        ref successCount,
+                        ref completedCount,
+                        totalSheets
+                    );
+                }
+                else
+                {
+                    if (fastPack != null && workSheets.Count > 32)
+                        SortSheetsByEstimatedSizeDesc(fastPack, workSheets, exportLanguage);
+
+                    RunSsdParallel(
+                        clientKey,
+                        fastPack,
+                        lumina,
+                        outputDir,
+                        exportLanguage,
+                        schemas,
+                        exporter,
+                        groupCache,
+                        remainingSharedConsumers,
+                        workSheets,
+                        existingStamps,
+                        maxSheetParallelism,
+                        failedSheets,
+                        cellErrors,
+                        ref successCount,
+                        ref completedCount,
+                        totalSheets
+                    );
+                }
+
+                if (fastPack != null && cmdFilters.Count == 0 && failedSheets.IsEmpty)
+                {
+                    // 所有文件句柄均已关闭后再采集 NTFS 落盘后的真实时间戳，确保增量清单精确命中
+                    var freshStamps = StorageHelper.EnumerateExistingCsvStamps(outputDir);
+                    ExportManifest.TrySave(
+                        outputDir,
+                        fastPack.PackStamp,
+                        schemaFingerprint,
+                        optionsMask,
+                        freshStamps
+                    );
+                }
             }
 
             ConsoleLogger.ClearProgress();
@@ -709,9 +811,51 @@ public static class ExportRunner
         }
     }
 
+    private static void SortSheetsByEstimatedSizeDesc(
+        FastExdPack fastPack,
+        List<string> sheetNames,
+        Language exportLanguage
+    )
+    {
+        string langStr = LanguageUtil.GetLanguageStr(exportLanguage);
+        int n = sheetNames.Count;
+        var sizes = new int[n];
+        Span<char> pathBuf = stackalloc char[256];
+
+        for (int i = 0; i < n; i++)
+        {
+            var s = sheetNames[i];
+            int est = 0;
+            var pLang = ExdExporter.FormatExdPath(s, 0, langStr, pathBuf);
+            if (fastPack.TryGetEntryMeta(pLang, out var m))
+            {
+                est = m.RawFileSize;
+            }
+            else
+            {
+                var pNone = ExdExporter.FormatExdPath(s, 0, null, pathBuf);
+                if (fastPack.TryGetEntryMeta(pNone, out m))
+                    est = m.RawFileSize;
+            }
+            sizes[i] = est;
+        }
+
+        var indices = new int[n];
+        for (int i = 0; i < n; i++)
+            indices[i] = i;
+        Array.Sort(sizes, indices);
+
+        var sorted = new string[n];
+        for (int i = 0; i < n; i++)
+            sorted[i] = sheetNames[indices[n - 1 - i]];
+        sheetNames.Clear();
+        sheetNames.AddRange(sorted);
+    }
+
     private static void RunSsdParallel(
         string clientKey,
-        GameData lumina,
+        FastExdPack? fastPack,
+        GameData? lumina,
         string outputDir,
         Language exportLanguage,
         Dictionary<string, ExdSchema> schemas,
@@ -719,7 +863,7 @@ public static class ExportRunner
         SharedGroupCache groupCache,
         int remainingSharedConsumers,
         List<string> sheetNames,
-        Dictionary<string, long>? existingSizes,
+        Dictionary<string, CsvFileStamp>? existingStamps,
         int maxSheetParallelism,
         ConcurrentBag<(string name, string error)> failedSheets,
         ConcurrentBag<CellReadError> cellErrors,
@@ -728,55 +872,69 @@ public static class ExportRunner
         int totalSheets
     )
     {
-        int localSuccess = 0;
-        int localCompleted = 0;
+        int localSuccess = successCount;
+        int localCompleted = completedCount;
+        int nextIndex = -1;
+        int workCount = sheetNames.Count;
 
-        Parallel.ForEach(
-            Partitioner.Create(sheetNames, EnumerablePartitionerOptions.NoBuffering),
+        // 静态大表优先动态领取，避免 Partitioner 块状分配造成末尾长尾
+        Parallel.For(
+            0,
+            Math.Min(maxSheetParallelism, workCount),
             new ParallelOptions { MaxDegreeOfParallelism = maxSheetParallelism },
             () => (Buf: new Utf8CsvBuffer(), Scratch: new byte[65536]),
-            (sheetName, _, worker) =>
+            (_, _, worker) =>
             {
-                try
+                while (true)
                 {
-                    var targetPath = Path.Combine(
-                        outputDir,
-                        sheetName.Replace('/', Path.DirectorySeparatorChar) + ".csv"
-                    );
-                    long? oldSize =
-                        existingSizes != null && existingSizes.TryGetValue(targetPath, out var sz)
-                            ? sz
-                            : null;
+                    int idx = Interlocked.Increment(ref nextIndex);
+                    if (idx >= workCount)
+                        break;
 
-                    var payload = GenerateOrGetSharedBytes(
-                        lumina,
-                        sheetName,
-                        exportLanguage,
-                        schemas,
-                        exporter,
-                        groupCache,
-                        remainingSharedConsumers,
-                        worker.Buf,
-                        cellErrors.Add,
-                        out var sharedBytes
-                    );
+                    string sheetName = sheetNames[idx];
+                    try
+                    {
+                        var targetPath = Path.Combine(
+                            outputDir,
+                            sheetName.Replace('/', Path.DirectorySeparatorChar) + ".csv"
+                        );
+                        CsvFileStamp? oldStamp =
+                            existingStamps != null
+                            && existingStamps.TryGetValue(targetPath, out var st)
+                                ? st
+                                : null;
 
-                    StorageHelper.WriteIfChanged(
-                        targetPath,
-                        sharedBytes != null ? sharedBytes : payload,
-                        oldSize,
-                        worker.Scratch
-                    );
-                    Interlocked.Increment(ref localSuccess);
-                }
-                catch (Exception ex)
-                {
-                    failedSheets.Add((sheetName, ex.Message));
-                }
-                finally
-                {
-                    int done = Interlocked.Increment(ref localCompleted);
-                    ReportProgress(clientKey, done, totalSheets);
+                        var payload = GenerateOrGetSharedBytes(
+                            fastPack,
+                            lumina,
+                            sheetName,
+                            exportLanguage,
+                            schemas,
+                            exporter,
+                            groupCache,
+                            remainingSharedConsumers,
+                            worker.Buf,
+                            cellErrors.Add,
+                            out var sharedBytes
+                        );
+
+                        StorageHelper.WriteIfChanged(
+                            targetPath,
+                            sharedBytes != null ? sharedBytes : payload,
+                            oldStamp,
+                            worker.Scratch
+                        );
+                        Interlocked.Increment(ref localSuccess);
+                    }
+                    catch (Exception ex)
+                    {
+                        failedSheets.Add((sheetName, ex.Message));
+                    }
+                    finally
+                    {
+                        int done = Interlocked.Increment(ref localCompleted);
+                        ReportProgress(clientKey, done, totalSheets);
+                    }
                 }
                 return worker;
             },
@@ -789,7 +947,8 @@ public static class ExportRunner
 
     private static void RunHddPipeline(
         string clientKey,
-        GameData lumina,
+        FastExdPack? fastPack,
+        GameData? lumina,
         string outputDir,
         Language exportLanguage,
         Dictionary<string, ExdSchema> schemas,
@@ -797,7 +956,7 @@ public static class ExportRunner
         SharedGroupCache groupCache,
         int remainingSharedConsumers,
         List<string> sheetNames,
-        Dictionary<string, long>? existingSizes,
+        Dictionary<string, CsvFileStamp>? existingStamps,
         int maxSheetParallelism,
         ConcurrentBag<(string name, string error)> failedSheets,
         ConcurrentBag<CellReadError> cellErrors,
@@ -806,11 +965,11 @@ public static class ExportRunner
         int totalSheets
     )
     {
-        int ioThreadCount = existingSizes != null ? 4 : 2;
+        int ioThreadCount = existingStamps != null ? 4 : 2;
         using var queue = new BlockingCollection<PendingIoItem>(boundedCapacity: 256);
 
-        int localSuccess = 0;
-        int localCompleted = 0;
+        int localSuccess = successCount;
+        int localCompleted = completedCount;
         var ioWorkers = new Task[ioThreadCount];
 
         for (int i = 0; i < ioThreadCount; i++)
@@ -818,17 +977,17 @@ public static class ExportRunner
             ioWorkers[i] = Task.Factory.StartNew(
                 () =>
                 {
-                    var scratch = existingSizes != null ? new byte[65536] : [];
+                    var scratch = existingStamps != null ? new byte[65536] : [];
                     foreach (var item in queue.GetConsumingEnumerable())
                     {
                         try
                         {
                             var span = item.Data.AsSpan(0, item.Length);
-                            if (item.ExistingSize.HasValue)
+                            if (item.ExistingStamp.HasValue)
                                 StorageHelper.WriteIfChanged(
                                     item.TargetPath,
                                     span,
-                                    item.ExistingSize,
+                                    item.ExistingStamp,
                                     scratch
                                 );
                             else
@@ -853,24 +1012,28 @@ public static class ExportRunner
             );
         }
 
-        Parallel.ForEach(
-            Partitioner.Create(sheetNames, EnumerablePartitionerOptions.NoBuffering),
+        Parallel.For(
+            0,
+            sheetNames.Count,
             new ParallelOptions { MaxDegreeOfParallelism = maxSheetParallelism },
             () => new Utf8CsvBuffer(),
-            (sheetName, _, buf) =>
+            (idx, _, buf) =>
             {
+                string sheetName = sheetNames[idx];
                 try
                 {
                     var targetPath = Path.Combine(
                         outputDir,
                         sheetName.Replace('/', Path.DirectorySeparatorChar) + ".csv"
                     );
-                    long? oldSize =
-                        existingSizes != null && existingSizes.TryGetValue(targetPath, out var sz)
-                            ? sz
+                    CsvFileStamp? oldStamp =
+                        existingStamps != null
+                        && existingStamps.TryGetValue(targetPath, out var st)
+                            ? st
                             : null;
 
                     var span = GenerateOrGetSharedBytes(
+                        fastPack,
                         lumina,
                         sheetName,
                         exportLanguage,
@@ -891,7 +1054,7 @@ public static class ExportRunner
                                 targetPath,
                                 sharedBytes,
                                 sharedBytes.Length,
-                                oldSize,
+                                oldStamp,
                                 ReturnToPool: false
                             )
                         );
@@ -908,7 +1071,7 @@ public static class ExportRunner
                                     targetPath,
                                     pooled,
                                     span.Length,
-                                    oldSize,
+                                    oldStamp,
                                     ReturnToPool: true
                                 )
                             );
@@ -940,7 +1103,8 @@ public static class ExportRunner
     }
 
     private static ReadOnlySpan<byte> GenerateOrGetSharedBytes(
-        GameData lumina,
+        FastExdPack? fastPack,
+        GameData? lumina,
         string sheetName,
         Language exportLanguage,
         Dictionary<string, ExdSchema> schemas,
@@ -967,14 +1131,19 @@ public static class ExportRunner
             {
                 var baseSheetName = s.Contains('/') ? s[(s.LastIndexOf('/') + 1)..] : s;
                 schemas.TryGetValue(baseSheetName, out var schema);
-                return exporter.LoadLayout(lumina, s, schema);
+                return fastPack != null
+                    ? exporter.LoadLayoutFast(fastPack, s, schema)
+                    : exporter.LoadLayout(lumina!, s, schema);
             }
         );
 
-        var actualLanguage = ExdExporter.ResolveLanguage(layout.HeaderFile, exportLanguage);
+        var actualLanguage = ExdExporter.ResolveLanguage(layout.Languages, exportLanguage);
 
         buffer.Reset();
-        exporter.ExportToBuffer(lumina, sheetName, actualLanguage, layout, buffer, onCellError);
+        if (fastPack != null)
+            exporter.ExportToBufferFast(fastPack, sheetName, actualLanguage, layout, buffer, onCellError);
+        else
+            exporter.ExportToBuffer(lumina!, sheetName, actualLanguage, layout, buffer, onCellError);
 
         if (actualLanguage == Language.None && remainingSharedConsumers > 0)
         {
@@ -1048,16 +1217,18 @@ public static class ExportRunner
     private static Dictionary<string, ExdSchema> LoadOrFetchSchemas(
         string schemaVersion,
         string schemaRoot,
-        out string finalSchemaDir
+        out string finalSchemaDir,
+        out long schemaFingerprint
     )
     {
         finalSchemaDir = "";
+        schemaFingerprint = 0;
         bool isLatest = schemaVersion.Equals("latest", StringComparison.OrdinalIgnoreCase);
         var targetDir = Path.Combine(schemaRoot, schemaVersion);
 
         if (!isLatest && Directory.Exists(targetDir))
         {
-            var loaded = SchemaService.LoadSchemas(targetDir);
+            var loaded = SchemaService.LoadSchemas(targetDir, out schemaFingerprint);
             if (loaded.Count > 0)
             {
                 finalSchemaDir = targetDir;
@@ -1079,7 +1250,10 @@ public static class ExportRunner
 
             if (fetchResult.Success)
             {
-                var loaded = SchemaService.LoadSchemas(fetchResult.DirectoryPath!);
+                var loaded = SchemaService.LoadSchemas(
+                    fetchResult.DirectoryPath!,
+                    out schemaFingerprint
+                );
                 if (loaded.Count > 0)
                 {
                     finalSchemaDir = fetchResult.DirectoryPath!;
@@ -1113,7 +1287,10 @@ public static class ExportRunner
 
             if (latestResult.Success)
             {
-                var loadedLatest = SchemaService.LoadSchemas(latestResult.DirectoryPath!);
+                var loadedLatest = SchemaService.LoadSchemas(
+                    latestResult.DirectoryPath!,
+                    out schemaFingerprint
+                );
                 if (loadedLatest.Count > 0)
                 {
                     finalSchemaDir = latestResult.DirectoryPath!;
@@ -1130,7 +1307,10 @@ public static class ExportRunner
         var latestLocalDir = Path.Combine(schemaRoot, "latest");
         if (Directory.Exists(latestLocalDir))
         {
-            var loadedLocalLatest = SchemaService.LoadSchemas(latestLocalDir);
+            var loadedLocalLatest = SchemaService.LoadSchemas(
+                latestLocalDir,
+                out schemaFingerprint
+            );
             if (loadedLocalLatest.Count > 0)
             {
                 finalSchemaDir = latestLocalDir;

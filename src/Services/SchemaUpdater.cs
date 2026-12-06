@@ -29,6 +29,7 @@ public static class SchemaUpdater
         "https://github.com/xivdev/EXDSchema/archive/refs/heads/latest.zip";
     private const string GIT_INFO_REFS_URL =
         "https://github.com/xivdev/EXDSchema.git/info/refs?service=git-upload-pack";
+    private static readonly TimeSpan LatestCheckFreshness = TimeSpan.FromMinutes(60);
 
     static SchemaUpdater()
     {
@@ -121,8 +122,24 @@ public static class SchemaUpdater
 
         try
         {
-            if (!isLatest && Directory.Exists(extractPath) && Directory.GetFiles(extractPath, "*.yml").Length > 0)
+            if (!isLatest && Directory.Exists(extractPath) && HasYmlFiles(extractPath))
                 return new SchemaFetchResult(extractPath, FromCache: true);
+
+            if (isLatest)
+            {
+                var versionFile = Path.Combine(outputRoot, "latest.version");
+                var checkedFile = Path.Combine(outputRoot, ".latest_checked");
+                if (
+                    File.Exists(versionFile)
+                    && File.Exists(checkedFile)
+                    && (DateTime.UtcNow - File.GetLastWriteTimeUtc(checkedFile)) < LatestCheckFreshness
+                    && Directory.Exists(extractPath)
+                    && HasYmlFiles(extractPath)
+                )
+                {
+                    return new SchemaFetchResult(extractPath, FromCache: true, IsUpToDate: true);
+                }
+            }
 
             var (remoteRefs, refsError) = await GetRemoteRefsAsync();
             string? remoteHash = null;
@@ -133,9 +150,7 @@ public static class SchemaUpdater
                     remoteHash = sha;
 
                 var versionFile = Path.Combine(outputRoot, "latest.version");
-                bool hasContent =
-                    Directory.Exists(extractPath)
-                    && Directory.GetFiles(extractPath, "*.yml").Length > 0;
+                bool hasContent = Directory.Exists(extractPath) && HasYmlFiles(extractPath);
 
                 if (!string.IsNullOrEmpty(remoteHash) && File.Exists(versionFile))
                 {
@@ -145,6 +160,7 @@ public static class SchemaUpdater
                         && hasContent
                     )
                     {
+                        TouchLatestChecked(outputRoot);
                         return new SchemaFetchResult(
                             extractPath,
                             FromCache: true,
@@ -227,6 +243,7 @@ public static class SchemaUpdater
                     Path.Combine(outputRoot, "latest.version"),
                     remoteHash
                 );
+                TouchLatestChecked(outputRoot);
             }
 
             return new SchemaFetchResult(extractPath);
@@ -248,5 +265,17 @@ public static class SchemaUpdater
         {
             sem.Release();
         }
+    }
+
+    private static bool HasYmlFiles(string dir) =>
+        Directory.EnumerateFiles(dir, "*.yml").Any();
+
+    private static void TouchLatestChecked(string outputRoot)
+    {
+        try
+        {
+            File.WriteAllText(Path.Combine(outputRoot, ".latest_checked"), DateTime.UtcNow.ToString("O"));
+        }
+        catch { }
     }
 }

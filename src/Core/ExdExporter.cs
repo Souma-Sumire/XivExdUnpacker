@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Lumina;
@@ -22,9 +23,11 @@ public record CellReadError(
 
 internal sealed class SheetLayout
 {
-    public required ExcelHeaderFile HeaderFile { get; init; }
+    public ExcelHeaderFile? HeaderFile { get; init; }
     public required byte[] HeaderCsvBytes { get; init; }
     public required ExcelColumnDefinition[] Columns { get; init; }
+    public required uint[] PageStartIds { get; init; }
+    public required Language[] Languages { get; init; }
     public required ushort DataOffset { get; init; }
     public required ExcelVariant Variant { get; init; }
 }
@@ -47,7 +50,7 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
     )
     {
         var layout = LoadLayout(lumina, sheetName, schema);
-        var actualLanguage = ResolveLanguage(layout.HeaderFile, language);
+        var actualLanguage = ResolveLanguage(layout.Languages, language);
 
         var buffer = t_singleBuffer ??= new Utf8CsvBuffer();
         buffer.Reset();
@@ -60,16 +63,106 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
         StorageHelper.WriteFileDirect(outputPath, buffer.WrittenSpan);
     }
 
-    internal static Language ResolveLanguage(ExcelHeaderFile headerFile, Language preferred)
+    internal static Language ResolveLanguage(ExcelHeaderFile headerFile, Language preferred) =>
+        ResolveLanguage(headerFile.Languages, preferred);
+
+    internal static Language ResolveLanguage(ReadOnlySpan<Language> languages, Language preferred)
     {
-        var languages = headerFile.Languages;
-        if (languages.Contains(Language.None))
-            return Language.None;
-        if (languages.Contains(preferred))
+        bool hasPreferred = false;
+        bool hasEnglish = false;
+        for (int i = 0; i < languages.Length; i++)
+        {
+            var lang = languages[i];
+            if (lang == Language.None)
+                return Language.None;
+            if (lang == preferred)
+                hasPreferred = true;
+            else if (lang == Language.English)
+                hasEnglish = true;
+        }
+        if (hasPreferred)
             return preferred;
-        if (languages.Contains(Language.English))
+        if (hasEnglish)
             return Language.English;
-        return languages.FirstOrDefault();
+        return languages.Length > 0 ? languages[0] : Language.None;
+    }
+
+    internal SheetLayout LoadLayoutFast(FastExdPack pack, string sheetName, ExdSchema? schema)
+    {
+        Span<char> pathBuf = stackalloc char[256];
+        int needed = 4 + sheetName.Length + 4;
+        bool ok;
+        byte[] exhBuf;
+        int exhLen;
+        if (needed <= pathBuf.Length)
+        {
+            "exd/".AsSpan().CopyTo(pathBuf);
+            sheetName.AsSpan().CopyTo(pathBuf[4..]);
+            ".exh".AsSpan().CopyTo(pathBuf[(4 + sheetName.Length)..]);
+            ok = pack.TryReadFilePooled(pathBuf[..needed], out exhBuf, out exhLen);
+        }
+        else
+        {
+            ok = pack.TryReadFilePooled($"exd/{sheetName}.exh".AsSpan(), out exhBuf, out exhLen);
+        }
+
+        if (!ok)
+            throw new Exception(Localizer.T(MsgKey.ExhReadFailed));
+
+        try
+        {
+            var span = exhBuf.AsSpan(0, exhLen);
+            if (span.Length < 0x20)
+                throw new Exception(Localizer.T(MsgKey.ExhReadFailed));
+
+            ushort dataOffset = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(0x06, 2));
+            ushort colCount = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(0x08, 2));
+            ushort pageCount = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(0x0A, 2));
+            ushort langCount = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(0x0C, 2));
+            var variant = (ExcelVariant)span[0x11];
+
+            var columns = new ExcelColumnDefinition[colCount];
+            int pos = 0x20;
+            for (int i = 0; i < colCount; i++)
+            {
+                columns[i] = new ExcelColumnDefinition
+                {
+                    Type = (ExcelColumnDataType)BinaryPrimitives.ReadUInt16BigEndian(span.Slice(pos, 2)),
+                    Offset = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(pos + 2, 2)),
+                };
+                pos += 4;
+            }
+
+            var pageStartIds = new uint[pageCount];
+            for (int i = 0; i < pageCount; i++)
+            {
+                pageStartIds[i] = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(pos, 4));
+                pos += 8;
+            }
+
+            var languages = new Language[langCount];
+            for (int i = 0; i < langCount; i++)
+            {
+                languages[i] = (Language)span[pos];
+                pos += 2;
+            }
+
+            var headerCsvBytes = BuildHeaderCsvBytes(columns, schema);
+            return new SheetLayout
+            {
+                HeaderFile = null,
+                HeaderCsvBytes = headerCsvBytes,
+                Columns = columns,
+                PageStartIds = pageStartIds,
+                Languages = languages,
+                DataOffset = dataOffset,
+                Variant = variant,
+            };
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(exhBuf);
+        }
     }
 
     internal SheetLayout LoadLayout(GameData lumina, string sheetName, ExdSchema? schema)
@@ -79,6 +172,25 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
             ?? throw new Exception(Localizer.T(MsgKey.ExhReadFailed));
 
         var columns = headerFile.ColumnDefinitions;
+        var pages = headerFile.DataPages;
+        var pageStartIds = new uint[pages.Length];
+        for (int i = 0; i < pages.Length; i++)
+            pageStartIds[i] = pages[i].StartId;
+
+        return new SheetLayout
+        {
+            HeaderFile = headerFile,
+            HeaderCsvBytes = BuildHeaderCsvBytes(columns, schema),
+            Columns = columns,
+            PageStartIds = pageStartIds,
+            Languages = headerFile.Languages,
+            DataOffset = headerFile.Header.DataOffset,
+            Variant = headerFile.Header.Variant,
+        };
+    }
+
+    private byte[] BuildHeaderCsvBytes(ExcelColumnDefinition[] columns, ExdSchema? schema)
+    {
         int colCount = columns.Length;
 
         string[]? namesByOrig = null;
@@ -108,7 +220,7 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
         for (int i = 0; i < colCount; i++)
         {
             headerBuf.WriteByte((byte)',');
-            headerBuf.WriteFormattable(i);
+            headerBuf.WriteInt32(i);
         }
         headerBuf.WriteNewLine();
 
@@ -131,7 +243,7 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
             for (int i = 0; i < colCount; i++)
             {
                 headerBuf.WriteByte((byte)',');
-                headerBuf.WriteFormattable(columns[i].Offset);
+                headerBuf.WriteUInt32(columns[i].Offset);
             }
             headerBuf.WriteNewLine();
         }
@@ -144,14 +256,156 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
         }
         headerBuf.WriteNewLine();
 
-        return new SheetLayout
+        return headerBuf.WrittenSpan.ToArray();
+    }
+
+    internal void ExportToBufferFast(
+        FastExdPack pack,
+        string sheetName,
+        Language actualLanguage,
+        SheetLayout layout,
+        Utf8CsvBuffer buffer,
+        Action<CellReadError>? onCellError = null
+    )
+    {
+        buffer.Write(layout.HeaderCsvBytes);
+
+        var columns = layout.Columns;
+        int colCount = columns.Length;
+        ushort dataOffset = layout.DataOffset;
+        bool isSubrow = layout.Variant == ExcelVariant.Subrows;
+        string? langStr =
+            actualLanguage == Language.None ? null : LanguageUtil.GetLanguageStr(actualLanguage);
+        bool skipErrorReport = sheetName is "CustomTalkDefineClient" or "QuestDefineClient";
+
+        Span<char> pathBuf = stackalloc char[256];
+        var pages = layout.PageStartIds;
+        for (int p = 0; p < pages.Length; p++)
         {
-            HeaderFile = headerFile,
-            HeaderCsvBytes = headerBuf.WrittenSpan.ToArray(),
-            Columns = columns,
-            DataOffset = headerFile.Header.DataOffset,
-            Variant = headerFile.Header.Variant,
-        };
+            uint startId = pages[p];
+            ReadOnlySpan<char> pathSpan = FormatExdPath(sheetName, startId, langStr, pathBuf);
+
+            if (!pack.TryReadFilePooled(pathSpan, out var data, out int exdLen))
+                continue;
+
+            try
+            {
+                var span = data.AsSpan(0, exdLen);
+                if (span.Length < 0x20)
+                    continue;
+
+                int indexSize = BinaryPrimitives.ReadInt32BigEndian(span.Slice(0x08, 4));
+                int rowCount = indexSize / 8;
+                int indexEnd = 0x20 + rowCount * 8;
+                if (indexEnd > span.Length)
+                    rowCount = Math.Max(0, (span.Length - 0x20) / 8);
+
+                for (int r = 0; r < rowCount; r++)
+                {
+                    int entryOff = 0x20 + r * 8;
+                    uint rowId = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(entryOff, 4));
+                    uint rowOffset = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(entryOff + 4, 4));
+                    int rowDataStart = (int)(rowOffset + 6);
+
+                    if (isSubrow)
+                    {
+                        ushort subrowCount = BinaryPrimitives.ReadUInt16BigEndian(
+                            span.Slice((int)(rowOffset + 4), 2)
+                        );
+                        for (ushort subrowId = 0; subrowId < subrowCount; subrowId++)
+                        {
+                            buffer.WriteUInt32(rowId);
+                            buffer.WriteByte((byte)'.');
+                            buffer.WriteUInt32(subrowId);
+
+                            int subrowDataStart = rowDataStart + subrowId * (dataOffset + 2) + 2;
+                            for (int c = 0; c < colCount; c++)
+                            {
+                                buffer.WriteByte((byte)',');
+                                WriteColumnValue(
+                                    buffer,
+                                    sheetName,
+                                    rowId,
+                                    subrowId,
+                                    span,
+                                    data,
+                                    subrowDataStart,
+                                    columns[c],
+                                    dataOffset,
+                                    skipErrorReport,
+                                    onCellError
+                                );
+                            }
+                            buffer.WriteNewLine();
+                        }
+                    }
+                    else
+                    {
+                        buffer.WriteUInt32(rowId);
+
+                        for (int c = 0; c < colCount; c++)
+                        {
+                            buffer.WriteByte((byte)',');
+                            WriteColumnValue(
+                                buffer,
+                                sheetName,
+                                rowId,
+                                -1,
+                                span,
+                                data,
+                                rowDataStart,
+                                columns[c],
+                                dataOffset,
+                                skipErrorReport,
+                                onCellError
+                            );
+                        }
+                        buffer.WriteNewLine();
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(data);
+            }
+        }
+    }
+
+    internal static ReadOnlySpan<char> FormatExdPath(
+        string sheetName,
+        uint startId,
+        string? langStr,
+        Span<char> stackBuf
+    )
+    {
+        int langExtra = langStr != null ? 1 + langStr.Length : 0;
+        int maxLen = 4 + sheetName.Length + 1 + 10 + langExtra + 4;
+        if (maxLen > stackBuf.Length)
+        {
+            return (
+                langStr == null
+                    ? $"exd/{sheetName}_{startId}.exd"
+                    : $"exd/{sheetName}_{startId}_{langStr}.exd"
+            ).AsSpan();
+        }
+
+        int pos = 0;
+        "exd/".AsSpan().CopyTo(stackBuf);
+        pos += 4;
+        sheetName.AsSpan().CopyTo(stackBuf[pos..]);
+        pos += sheetName.Length;
+        stackBuf[pos++] = '_';
+        startId.TryFormat(stackBuf[pos..], out int idLen);
+        pos += idLen;
+        if (langStr != null)
+        {
+            stackBuf[pos++] = '_';
+            langStr.AsSpan().CopyTo(stackBuf[pos..]);
+            pos += langStr.Length;
+        }
+        ".exd".AsSpan().CopyTo(stackBuf[pos..]);
+        pos += 4;
+        return stackBuf[..pos];
     }
 
     internal void ExportToBuffer(
@@ -173,12 +427,12 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
             actualLanguage == Language.None ? null : LanguageUtil.GetLanguageStr(actualLanguage);
         bool skipErrorReport = sheetName is "CustomTalkDefineClient" or "QuestDefineClient";
 
-        foreach (var pageDef in layout.HeaderFile.DataPages)
+        foreach (var startId in layout.PageStartIds)
         {
             string exdPath =
                 langStr == null
-                    ? $"exd/{sheetName}_{pageDef.StartId}.exd"
-                    : $"exd/{sheetName}_{pageDef.StartId}_{langStr}.exd";
+                    ? $"exd/{sheetName}_{startId}.exd"
+                    : $"exd/{sheetName}_{startId}_{langStr}.exd";
 
             var exdFile = lumina.GetFile<ExcelDataFile>(exdPath);
             if (exdFile == null)
@@ -342,22 +596,22 @@ public class ExdExporter(bool useHexcode = true, bool includeOffset = true)
                     buffer.Write(span[offset] != 0 ? "True"u8 : "False"u8);
                     return;
                 case ExcelColumnDataType.Int8:
-                    buffer.WriteFormattable((sbyte)span[offset]);
+                    buffer.WriteInt8((sbyte)span[offset]);
                     return;
                 case ExcelColumnDataType.UInt8:
-                    buffer.WriteFormattable(span[offset]);
+                    buffer.WriteUInt8(span[offset]);
                     return;
                 case ExcelColumnDataType.Int16:
-                    buffer.WriteFormattable(BinaryPrimitives.ReadInt16BigEndian(span.Slice(offset, 2)));
+                    buffer.WriteInt32(BinaryPrimitives.ReadInt16BigEndian(span.Slice(offset, 2)));
                     return;
                 case ExcelColumnDataType.UInt16:
-                    buffer.WriteFormattable(BinaryPrimitives.ReadUInt16BigEndian(span.Slice(offset, 2)));
+                    buffer.WriteUInt32(BinaryPrimitives.ReadUInt16BigEndian(span.Slice(offset, 2)));
                     return;
                 case ExcelColumnDataType.Int32:
-                    buffer.WriteFormattable(BinaryPrimitives.ReadInt32BigEndian(span.Slice(offset, 4)));
+                    buffer.WriteInt32(BinaryPrimitives.ReadInt32BigEndian(span.Slice(offset, 4)));
                     return;
                 case ExcelColumnDataType.UInt32:
-                    buffer.WriteFormattable(BinaryPrimitives.ReadUInt32BigEndian(span.Slice(offset, 4)));
+                    buffer.WriteUInt32(BinaryPrimitives.ReadUInt32BigEndian(span.Slice(offset, 4)));
                     return;
                 case ExcelColumnDataType.Float32:
                     buffer.WriteFormattable(
