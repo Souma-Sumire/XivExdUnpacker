@@ -27,11 +27,3 @@ XivExdUnpacker --language all --sheets Action Item --hexcode
 | `--help` | `-h` | 도움말 표시 | - |
 
 > 추출된 데이터만 필요하신가요? [ffxiv-datamining-hexcode-mixed](https://github.com/Souma-Sumire/ffxiv-datamining-hexcode-mixed)를 참고하세요.
-
-## 개발
-
-```bash
-git clone https://github.com/Souma-Sumire/XivExdUnpacker.git
-cd XivExdUnpacker
-dotnet run -- --language ko
-```

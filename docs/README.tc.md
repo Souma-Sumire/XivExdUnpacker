@@ -27,11 +27,3 @@ XivExdUnpacker --language all --sheets Action Item --hexcode
 | `--help` | `-h` | 顯示說明 | - |
 
 > 只需現成的解包 CSV 資料？可直接瀏覽 [ffxiv-datamining-hexcode-mixed](https://github.com/Souma-Sumire/ffxiv-datamining-hexcode-mixed)。
-
-## 本地開發
-
-```bash
-git clone https://github.com/Souma-Sumire/XivExdUnpacker.git
-cd XivExdUnpacker
-dotnet run -- --language tc
-```

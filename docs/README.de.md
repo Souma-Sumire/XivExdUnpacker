@@ -27,11 +27,3 @@ XivExdUnpacker --language all --sheets Action Item --hexcode
 | `--help` | `-h` | Hilfe anzeigen | - |
 
 > Nur fertige CSV-Daten benötigt? Siehe [ffxiv-datamining-hexcode-mixed](https://github.com/Souma-Sumire/ffxiv-datamining-hexcode-mixed).
-
-## Entwicklung
-
-```bash
-git clone https://github.com/Souma-Sumire/XivExdUnpacker.git
-cd XivExdUnpacker
-dotnet run -- --language de
-```
